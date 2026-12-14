@@ -16,7 +16,7 @@ def _download(symbol: str, count: int) -> pd.DataFrame:
         text = resp.read().decode("euc-kr", errors="ignore")
     rows = re.findall(r'item data="([^"]*)"', text)
     if not rows:
-        raise RuntimeError(f"{symbol}: 가격 데이터가 비어 있음")
+        raise RuntimeError(f"{symbol}: empty price data")
     df = pd.DataFrame([r.split("|") for r in rows], columns=["date", "open", "high", "low", "close", "volume"])
     df["date"] = pd.to_datetime(df["date"], format="%Y%m%d")
     return df.set_index("date").astype(float)

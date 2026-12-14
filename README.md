@@ -1,137 +1,191 @@
 # stock-selection
 
-수업 과제로 실제 진행한 **주간 종목 추천 19주**를 정리하고 다시 검증한 저장소.
-같은 과목의 KOSPI200 선물 GA 전략은 [kospi200-ga-strategy](https://github.com/sqine/kospi200-ga-strategy)로 옮겼다.
-숫자는 모두 `notebooks/` 실행 결과(`results/`)에서 가져왔다.
+**19 weeks of real, graded one-stock-per-week picks (fall 2025 and spring 2026): what was done, how it performed after costs, and how much of it was skill.**
 
-## 한눈에 보기
+Each week of two courses (Investment Engineering, fall 2025; Financial Engineering, spring 2026) one Korean stock was recommended and graded on a fixed rule. This repository re-evaluates every pick from raw prices with transaction costs, compares it with KOSPI over the same weeks, and decomposes where the return came from. The KOSPI 200 futures GA strategy from the same course lives in [kospi200-ga-strategy](https://github.com/sqine/kospi200-ga-strategy). Every number below comes from `notebooks/` and is saved in `results/`.
 
-| 단계 | 방법 | 결과 |
+## At a glance
+
+| Step | Method | Result |
 |---|---|---|
-| 후보 생성 (2025-2) | XGBoost 분류기(주간 상위 3위·5% 등 라벨, 기술지표 6주 래그), 확률 / (1 + 12주 변동성)로 위험 조정 | 검증 AUC: 상위 3위 0.7874, 상위 5% 0.7296. AP가 양성 비율보다 높음 |
-| 후보 생성 (2026-1) | 켈트너 돌파·하방 레질리언스·모멘텀 조건 스크리너 | 매주 조건을 바꿔 후보 압축 |
-| 최종 선택 | LLM으로 이벤트·시나리오 정리 후 차트 확인, 1종목 직접 선택 | 19주 38회 매매 |
-| 평가 | 금 시가 매수 – 목 종가 매도, 왕복 비용 0.21% 차감, 시험 주간 제외, 같은 주 KOSPI 비교 | 비용 후 +134.62% (KOSPI +38.09%), 샤프 3.54, MDD −10.70% |
-| 검증 | 시장 효과 분해, 상위 주 제외 민감도 | 2026-1 성과 대부분이 SK하이닉스 보유로 설명됨. 2025-2는 상위 3주 제외 시 −10.04% |
+| Candidates (fall 2025) | XGBoost classifier on weekly technical features (6 weekly lags); target "top 3 / top 5% next week"; ranked by probability / (1 + 12-week volatility) | Validation AUC 0.7874 (top 3), 0.7296 (top 5%); precision above the base rate |
+| Candidates (spring 2026) | Rule screeners: Keltner breakout, downside resilience, momentum and flows, pre-earnings run-up | Candidate list narrowed each week as the market changed |
+| Final pick | LLM used to summarize news, catalysts and up/down scenarios; chart check; one stock chosen by hand | 19 graded weeks, 38 trades |
+| Evaluation | Buy Friday open, sell Thursday close; 0.21% round-trip cost; exam weeks excluded; KOSPI over the same weeks | **+134.62%** net vs KOSPI +38.09%; Sharpe 3.54; MDD −10.70% |
+| Skill check | t-test of weekly excess return; result by candidate source; best-week removal; SK hynix buy-and-hold comparison | Excess return **not significant** (p = 0.155). XGBoost-sourced weeks lagged KOSPI. Spring 2026 is mostly SK hynix in a semiconductor rally |
 
-**결론:** 숫자는 높지만 반도체 급등장과 소수의 주에 집중된 결과다. 종목 선정 능력의 증거로 보기는 어렵다.
+**Takeaway:** the headline number is large, but it rests on a few weeks and a strong market. The weekly excess return over KOSPI is positive (+3.24% per week on average) but statistically indistinguishable from zero over 19 weeks, and the systematic ML candidates were the weakest source.
 
-## 1. 문제
+## 1. Problem
 
-2025-2 투자공학과 2026-1 금융공학에서 매주 1종목을 추천하고 **추천 마감 후 첫 금요일 시가 매수 → 다음 목요일 종가 매도**로 평가받았다. 보유가 1주라서, 1주 안에 움직일 종목을 고르는 문제다.
+Pick **one** Korean stock each week that will outperform over a one-week holding period: bought at the open of the first Friday after the submission deadline, sold at the next Thursday close. With a one-week horizon, the pick needs a near-term catalyst or momentum; one large loss can wipe out several good weeks.
 
-## 2. 데이터
+## 2. Data
 
-| 용도 | 출처 | 기간 |
+| Use | Source | Period |
 |---|---|---|
-| 추천 종목·주차·마감일 | LearnUs 과제 제출 내역 ([`configs/picks.csv`](configs/picks.csv)) | 2025-09 – 2026-06 |
-| 주간 평가 가격 | 네이버 금융 일봉(수정주가), 벤치마크 KOSPI | 같은 기간 |
-| ML 후보 모델 학습 | pykrx, KOSPI·KOSDAQ 1,089종목 주간 지표 | 2014-08 – 2025-10 |
+| Picks, weeks, deadlines | Course submission records ([`configs/picks.csv`](configs/picks.csv)) | 2025-09 – 2026-06 |
+| Evaluation prices | Naver Finance daily bars (adjusted); benchmark KOSPI | Same |
+| ML candidate model training | pykrx weekly features for 1,089 KOSPI and KOSDAQ stocks | 2014-08 – 2025-10 |
 
-원본 데이터·과제 문서는 저장소에 넣지 않는다(`.gitignore`). 가격은 `src/stock_selection/data.py`가 다시 받는다.
+Raw data and course documents are not committed (`.gitignore`). `src/stock_selection/data.py` re-downloads prices. Terms are labelled `2025-2` (fall 2025) and `2026-1` (spring 2026) in `results/`.
 
-## 3. 방법
+## 3. Method
 
 ```
-[2025-2] XGBoost 후보(주간 상위 5% 확률 / (1+12주 변동성)) ─┐
-[2026-1] Gemini CLI 조건 스크리너(켈트너 돌파 등)        ─┼→ LLM으로 이벤트·시나리오 정리 → 1종목 선택 → 금 시가 – 목 종가 평가
-                                                          ┘
+[fall 2025]   XGBoost candidates (P(top 5% next week) / (1 + 12w vol)) ──┐
+[spring 2026] rule screeners (Keltner breakout, resilience, run-up)  ─┼─> LLM summary of catalysts and scenarios -> 1 stock -> Fri open to Thu close
+                                                                       ┘
 ```
 
-| 단계 | 방법 | 이유 |
+| Step | Detail | Why |
 |---|---|---|
-| 후보 생성 (2025-2) | XGBoost 분류기. 라벨: 주간 수익률 상위 3위·상위 5%·상위 30%·+4% 이상·−4% 이하. 입력: 기술지표 6주 래그 | 전 종목 중 1종목을 사람이 고르기는 어렵다. "다음 주 상위권일 확률"로 후보를 수십 개로 줄인다. 트리 모델은 지표 간 비선형 조합을 따로 설계하지 않아도 잡는다. |
-| 위험 조정 | `확률 / (1 + 12주 변동성)` | 확률이 같으면 변동성이 낮은 종목을 앞에 둔다. 1주 보유에서 큰 손실 한 번이 누적수익률을 크게 깎기 때문이다. |
-| 후보 생성 (2026-1) | Gemini CLI로 조건 스크리너 코드 생성: 켈트너 돌파(ATR 20·EMA 20), 하방 레질리언스, 모멘텀·수급, 실적 발표 전 런업 | 매주 시장 국면이 달라 조건을 바꿔야 했다. 조건은 직접 정하고 코드는 CLI가 만들어 매주 새 조건을 빠르게 시험했다. |
-| 최종 선택 | LLM(Gemini)에 뉴스·변수·상승/하락 시나리오를 묻고, 차트로 진입 시점을 확인해 직접 1종목 선택 | 모델 후보표에는 실적 발표·정책·수주 같은 이벤트 정보가 없다. |
-| 평가 | 금 시가 매수 → 목 종가 매도, 매수 0.015%·매도 0.195%(수수료+거래세) 차감, 같은 주 KOSPI와 비교 | 과제 평가 규칙 그대로. 보유 구간이 중간·기말고사 주간에 걸친 2주(2026-1 5·11주차)는 실제 평가에서 빠졌으므로 제외 |
+| Candidates (fall 2025) | XGBoost classifiers for several targets (top 3, top 5%, top 30%, ≥ +4%, ≤ −4% next week), inputs = technical indicators with 6 weekly lags | Choosing one stock from the whole market by hand is impractical. A probability of being near the top next week narrows it to a few dozen. Trees capture indicator interactions without hand-built features |
+| Risk adjustment | Score = probability / (1 + 12-week volatility) | At equal probability, prefer the less volatile name: with one-week holds a single large loss hurts compounding most |
+| Candidates (spring 2026) | Rule screeners written with an LLM coding tool: Keltner breakout (ATR 20, EMA 20), downside resilience, momentum and flows, pre-earnings run-up | Market regime changed week to week, so conditions had to change quickly. Conditions were chosen by hand; the tool wrote the code |
+| Final pick | LLM (Gemini) asked for news, catalysts and up/down scenarios; entry timing checked on the chart; one stock chosen by hand | Candidate tables contain no event information (earnings dates, policy, orders) |
+| Evaluation | Friday open to Thursday close; 0.015% buy and 0.195% sell cost (commission and tax); KOSPI over the same days | The course grading rule. Two spring 2026 weeks (5 and 11) overlapped exams, were not graded, and are excluded |
 
-**실행 전에 기대한 결과**
-- 후보 모델: 무작위보다 상위권 종목을 더 자주 맞힐 것(AUC > 0.5, AP > 양성 비율).
-- 최종 선택: 같은 주 KOSPI보다 높은 수익률. 1종목 1주 보유라 주별 변동은 클 것.
-- 매주 왕복 거래라 비용(왕복 0.21%)이 누적에 남을 것.
+**Expected before running**
+- Candidate model: better than random at finding next week's top stocks (AUC > 0.5, precision above the base rate).
+- Picks: beat KOSPI over the same weeks, with large week-to-week swings.
+- Costs: a 0.21% round trip every week should leave a visible gap between gross and net.
 
-## 4. 결과
+## 4. Results
 
-### 4-1. 후보 모델 (원본 노트북 출력, `original/2025-2_ml_candidates/analyze_dataset.ipynb`)
+### 4-1. Candidate model (original notebook output, `original/2025-2_ml_candidates/analyze_dataset.ipynb`)
 
-| 모델 | 검증 AUC | 검증 AP | 양성 비율 |
+| Target | Validation AUC | Validation AP | Base rate |
 |---|---|---|---|
-| 주간 상위 3위 (학습 486주 / 검증 86주) | 0.7874 | 0.0337 | 0.52% (1,755/334,704) |
-| 주간 상위 3위 (롤링 5폴드) | 0.7726 ± 0.0234 | 0.0306 ± 0.0099 | 〃 |
-| 주간 상위 5% | 0.7296 | 0.1385 | 5.09% (16,645/327,031) |
-| 주간 +4% 이상 | 0.6720 | 0.2663 | — |
-| 주간 −4% 이하 | 0.6862 | 0.3020 | — |
+| Weekly top 3 (train 486 weeks / validate 86) | 0.7874 | 0.0337 | 0.52% (1,755 / 334,704) |
+| Weekly top 3 (rolling 5-fold) | 0.7726 ± 0.0234 | 0.0306 ± 0.0099 | same |
+| Weekly top 5% | 0.7296 | 0.1385 | 5.09% (16,645 / 327,031) |
+| Weekly return ≥ +4% | 0.6720 | 0.2663 | - |
+| Weekly return ≤ −4% | 0.6862 | 0.3020 | - |
 
-AUC는 0.5를 넘었고 AP는 양성 비율보다 높았다. 순위 정보는 있었다.
+The model ranks better than chance (AUC above 0.5, average precision 6.5 times the base rate for the top-3 target and 2.7 times for top 5%). Ranking ability on the whole cross-section does not guarantee that the single stock picked from the top will win (see 4-4).
 
-### 4-2. 주간 종목 추천 (시험 주간 2주 제외, 비용 차감)
+### 4-2. Performance (exam weeks excluded, net of costs, `results/weekly_summary.md`)
 
-모든 주가 추천 시점 이후 가격으로 계산한 아웃샘플이다.
+Every week is out-of-sample: returns are measured on prices after the pick was submitted.
 
-| 지표 | 2025-2 (10주) | 2026-1 (9주) | 전체 (19주) |
+| Metric | Fall 2025 (10 weeks) | Spring 2026 (9 weeks) | All (19 weeks) |
 |---|---|---|---|
-| 누적수익률(비용 후) | +35.90% | +72.65% | +134.62% |
-| 누적수익률(비용 전) | +38.78% | +75.94% | +144.18% |
-| KOSPI 같은 주 누적 | +22.63% | +12.60% | +38.09% |
-| 연환산 변동성 | 78.98% | 70.71% | 73.95% |
-| 샤프 (rf=0) | 2.36 | 4.89 | 3.54 |
-| MDD | −10.70% | −4.57% | −10.70% |
-| 칼마 | — | — | — |
-| 회전율(거래당, 편도) | 100% | 100% | 100% |
-| 거래 횟수 | 20 | 18 | 38 |
-| 승률 / KOSPI 초과 주 | 70.00% · 3/10 | 55.56% · 6/9 | 63.16% · 9/19 |
-| 아웃샘플 기간 | 2025-09-19 – 2025-12-04 | 2026-03-20 – 2026-06-11 | — |
+| Cumulative return (net) | +35.90% | +72.65% | +134.62% |
+| Cumulative return (gross) | +38.78% | +75.94% | +144.18% |
+| KOSPI, same weeks | +22.63% | +12.60% | +38.09% |
+| Annualized volatility | 78.98% | 70.71% | 73.95% |
+| Sharpe (rf = 0) | 2.36 | 4.89 | 3.54 |
+| Max drawdown | −10.70% | −4.57% | −10.70% |
+| Calmar | - | - | - |
+| Turnover | 100% per week | 100% per week | 100% per week |
+| Trades | 20 | 18 | 38 |
+| Win rate | 70.00% | 55.56% | 63.16% |
+| Weeks beating KOSPI | 3 / 10 | 6 / 9 | 9 / 19 |
+| Out-of-sample period | 2025-09-19 – 2025-12-04 | 2026-03-20 – 2026-06-11 | - |
 
-- 칼마·연환산 수익률은 표본이 52주 미만이라 계산하지 않았다.
-- 시험 주간을 포함하면 2026-1은 +115.76%(제외한 2주는 둘 다 SK하이닉스, 비용 후 +6.39%·+17.46%).
-- 주차별 매매 내역: [`results/weekly_trades.csv`](results/weekly_trades.csv)
+Annualized return and Calmar are not reported: 19 weekly observations are too few to annualize meaningfully. Costs took 9.56 percentage points off the 19-week compounded return (+144.18% gross vs +134.62% net).
 
-![주간 누적](results/figures/weekly_cumulative.png)
+### 4-3. Weekly return profile (`results/weekly_stats.csv`)
 
-## 5. 한계
+| Statistic | Fall 2025 | Spring 2026 | All |
+|---|---|---|---|
+| Mean weekly return | +3.59% | +6.64% | +5.03% |
+| Median weekly return | +0.52% | +4.10% | +0.88% |
+| Std of weekly return | 10.95% | 9.81% | 10.26% |
+| Best week | +30.53% | +23.56% | +30.53% |
+| Worst week | −7.08% | −2.50% | −7.08% |
+| Average winning week | +6.88% | +13.25% | +9.53% |
+| Average losing week | −4.10% | −1.61% | −2.68% |
+| Payoff ratio (avg win / avg loss) | 1.68 | 8.21 | 3.56 |
+| Mean weekly KOSPI return | +2.09% | +1.47% | +1.79% |
+| **Mean weekly excess over KOSPI** | **+1.50%** | **+5.17%** | **+3.24%** |
+| Excess return t-statistic | 0.49 | 1.64 | 1.48 |
+| Excess return p-value (two-sided) | 0.637 | 0.140 | 0.155 |
 
-### 5-1. 시장 상황의 영향이 크다
+- The mean is far above the median (+5.03% vs +0.88%): a typical week was close to flat, and a few large weeks carried the result.
+- Losses were small and wins large, especially in spring 2026 (payoff ratio 8.21). Fall 2025 won 70% of weeks but beat KOSPI in only 3 of 10.
+- The average excess return of +3.24% a week is economically large, but with a weekly standard deviation of 10.26% and 19 observations it cannot be distinguished from zero (p = 0.155).
 
-2026년 상반기는 반도체 급등장이었다. 2026-1 평가 구간(2026-03-20 – 2026-06-11) 동안 KOSPI 단순 보유도 +33.55%였다.
-2026-1의 9주 중 5주가 SK하이닉스다. 그 5주(2026-05-08 – 2026-06-11) 동안
+### 4-4. Result by candidate source (`results/weekly_by_source.csv`)
 
-| | 누적 |
+| Source | Weeks | Cumulative net | KOSPI same weeks | Mean weekly excess | Win rate | Beat KOSPI |
+|---|---|---|---|---|---|---|
+| LLM only / ML ranking + LLM (fall weeks 1 – 3) | 3 | +30.60% | +7.78% | +7.66% | 67% | 2 / 3 |
+| XGBoost candidates + LLM (fall weeks 4 – 10) | 7 | +4.06% | +13.78% | −1.14% | 71% | 1 / 7 |
+| Rule screener + LLM (spring weeks 1 – 4) | 4 | +25.38% | +5.63% | +4.46% | 75% | 2 / 4 |
+| Screener + earnings event, SK hynix (spring weeks 6 – 10) | 5 | +37.69% | +6.60% | +5.75% | 40% | 4 / 5 |
+
+- **The systematic ML candidates were the weakest source.** In the seven XGBoost weeks the picks mostly rose but trailed the market: +4.06% against +13.78% for KOSPI, beating it once. A cross-sectional AUC of 0.73 – 0.79 did not translate into a single winning pick per week. One possible reason is the volatility penalty in the score, which favours defensive names in a rising market; this was not tested.
+- The strongest fall result (POSCO Future M, +30.53%) came from an LLM-summarized buy view, not the model.
+- Event-driven picks (spring) produced the best excess return, but all five are the same stock in the same rally (4-5).
+
+### 4-5. What the result depends on (`results/weekly_concentration.csv`, `results/weekly_vs_buyhold.csv`)
+
+**Concentration**
+
+| | Fall 2025 | Spring 2026 |
+|---|---|---|
+| All weeks | +35.90% | +72.65% |
+| Without the best week | +4.11% | +39.72% |
+| Without the best 3 weeks | −10.04% | +2.79% |
+
+Fall 2025 is two weeks: POSCO Future M (+30.53%) and Doosan Enerbility (+14.32%). Without them almost nothing is left.
+
+**Market and SK hynix**
+
+| Over 2026-05-08 – 2026-06-11 (SK hynix weeks) | Cumulative |
 |---|---|
-| 주간 매매(본 전략, 비용 후) | +37.69% |
-| SK하이닉스 단순 보유 | +32.06% |
-| KOSPI 단순 보유 | +5.58% |
+| Weekly SK hynix trading (strategy, net) | +37.69% |
+| SK hynix buy and hold | +32.06% |
+| KOSPI buy and hold | +5.58% |
 
-결과의 대부분은 "급등한 대형 반도체주를 계속 들고 있었다"로 설명된다. 종목 선정 능력의 증거로 보기 어렵다.
+Spring 2026 was a semiconductor-led rally: KOSPI buy-and-hold over the whole spring evaluation window (2026-03-20 – 2026-06-11) returned +33.55%. Five of the nine graded spring weeks were SK hynix, and weekly trading added +5.63 points over simply holding it. Most of the spring result is "kept holding the large-cap chip stock that was rallying".
 
-### 5-2. 몇 주에 집중돼 있다 (`results/weekly_concentration.csv`)
+**Sensitivity** (`results/weekly_sensitivity.csv`): including the two exam weeks (both SK hynix, +6.39% and +17.46%) lifts spring 2026 from +72.65% to +115.76%. Summing instead of compounding gives +35.87% (fall) and +59.79% (spring).
 
-| | 2025-2 | 2026-1 |
-|---|---|---|
-| 전체 | +35.90% | +72.65% |
-| 최고 1주 제외 | +4.11% | +39.72% |
-| 최고 3주 제외 | −10.04% | +2.79% |
+### 4-6. Trade by trade (`results/weekly_trades.csv`)
 
-2025-2는 포스코퓨처엠(+30.53%), 두산에너빌리티(+14.32%) 두 주를 빼면 남는 수익이 거의 없다. KOSPI를 이긴 주도 10주 중 3주뿐이다.
+| Term | Week | Stock | Buy (Fri open) | Sell (Thu close) | Net return | KOSPI | Source |
+|---|---|---|---|---|---|---|---|
+| Fall 2025 | 1 | Samsung SDI | 2025-09-19 | 2025-09-25 | +1.23% | +0.29% | LLM (Gemini) market analysis |
+| Fall 2025 | 2 | Samsung Electro-Mechanics | 2025-09-26 | 2025-10-02 | −1.17% | +3.16% | ML Sharpe ranking + LLM |
+| Fall 2025 | 3 | POSCO Future M | 2025-10-10 | 2025-10-16 | +30.53% | +4.18% | LLM (Gemini) buy view |
+| Fall 2025 | 4 | Hanil Iron & Steel | 2025-10-17 | 2025-10-23 | +0.88% | +3.02% | XGBoost candidates + LLM |
+| Fall 2025 | 5 | Doosan Enerbility | 2025-10-24 | 2025-10-30 | +14.32% | +4.97% | XGBoost candidates + LLM |
+| Fall 2025 | 6 | Hyundai Glovis | 2025-10-31 | 2025-11-06 | −7.08% | −1.39% | XGBoost candidates + LLM |
+| Fall 2025 | 7 | Woori Financial Group | 2025-11-07 | 2025-11-13 | +0.16% | +5.22% | XGBoost candidates + LLM |
+| Fall 2025 | 8 | Hyundai Motor | 2025-11-14 | 2025-11-20 | −4.06% | −1.40% | XGBoost candidates + LLM |
+| Fall 2025 | 9 | Celltrion | 2025-11-21 | 2025-11-27 | +0.93% | +2.00% | XGBoost candidates + LLM |
+| Fall 2025 | 10 | Dong Wha Pharm | 2025-11-28 | 2025-12-04 | +0.11% | +0.83% | XGBoost candidates + LLM |
+| Spring 2026 | 1 | SeAH Steel Holdings | 2026-03-20 | 2026-03-26 | +5.39% | −6.07% | Screener (Keltner breakout) + LLM |
+| Spring 2026 | 2 | SeAH Steel Holdings | 2026-03-27 | 2026-04-02 | +15.57% | −1.26% | Screener (Keltner breakout) + LLM |
+| Spring 2026 | 3 | Dongsuh | 2026-04-03 | 2026-04-09 | −1.11% | +7.49% | Screener (downside resilience) + LLM |
+| Spring 2026 | 4 | Samsung Electronics | 2026-04-10 | 2026-04-16 | +4.10% | +5.96% | Screener (momentum, flows, volatility) + LLM |
+| Spring 2026 | 5 | SK hynix | 2026-04-17 | 2026-04-23 | +6.39% (excluded: exam week) | +3.99% | Screener + earnings event (pre-earnings run-up) |
+| Spring 2026 | 6 | SK hynix | 2026-05-08 | 2026-05-14 | +23.56% | +8.53% | Screener + earnings event |
+| Spring 2026 | 7 | SK hynix | 2026-05-15 | 2026-05-21 | −0.72% | −1.71% | Screener + earnings event |
+| Spring 2026 | 8 | SK hynix | 2026-05-22 | 2026-05-28 | +17.62% | +3.97% | Screener + earnings event |
+| Spring 2026 | 9 | SK hynix | 2026-05-29 | 2026-06-04 | −2.50% | +3.04% | Screener + earnings event |
+| Spring 2026 | 10 | SK hynix | 2026-06-05 | 2026-06-11 | −2.12% | −6.72% | Screener + earnings event |
+| Spring 2026 | 11 | SK hynix | 2026-06-12 | 2026-06-18 | +17.46% (excluded: exam week) | +9.68% | Screener + earnings event |
 
-### 5-3. 과적합 우려
+![weekly](results/figures/weekly_cumulative.png)
 
-- 그 시장에서 유리한 전략이었다. 이벤트(실적 발표 전 런업)·모멘텀 위주의 선택은 상승장에서 잘 맞는다. 하락장·횡보장에서 같은 결과가 나온다는 근거는 없다.
-- 표본이 19주다. 샤프도 신뢰구간이 매우 넓다.
-- 후보 라벨 5종 중 사람이 골랐다. 선택 자유도가 커서 다른 사람이 같은 결과를 재현하기 어렵다.
+## 5. Limitations
 
-### 5-4. 평가 방법의 가정
+- **Market regime.** Spring 2026 was a semiconductor rally (KOSPI +33.55% over the window). Event and momentum picks work well in rising markets; there is no evidence they would in a falling or flat one.
+- **Small sample.** 19 weeks. The excess return is not statistically significant, and the Sharpe ratio has a very wide confidence interval.
+- **Concentration.** Two weeks make the fall result; one stock makes most of the spring result.
+- **Discretion.** The final pick was a human choice informed by an LLM. Target selection for the ML model and screener conditions were also chosen by hand, so the process is hard to replicate and the degrees of freedom are large.
+- **Evaluation assumptions.** Pick dates come from submission deadlines and file timestamps (spring week 4, deadline 04/11 00:00, uses the Friday 04/10 open). Repeated picks of the same stock are evaluated as sell Thursday, rebuy Friday; the Thursday-close to Friday-open gap is not counted.
 
-- 추천일은 LearnUs 과제 마감일과 제출 파일 저장일에서 정했다. 2026-1 4주차(마감 04/11 00:00)는 금요일 04/10 시가로 잡았다.
-- 같은 종목을 연속으로 추천한 주도 매주 목요일 매도·금요일 재매수로 계산했다(목 종가–금 시가 갭은 수익에 넣지 않음).
-
-## 6. 재현
+## 6. Reproduce
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                               # 지표·평가 규칙 테스트
-bash scripts/run_all.sh                           # 노트북 생성·실행 → results/ 갱신
+python -m pytest -q          # metric and evaluation-rule tests
+bash scripts/run_all.sh      # build and execute the notebook, refreshing results/
 ```
 
-설정은 [`configs/base.yaml`](configs/base.yaml)(비용, 시험 주간 제외 여부)에 있다.
-원본 노트북과 2026-1 스크리너 코드는 [`original/`](original/)에 그대로 두었다.
+Settings (costs, exam-week exclusion) are in [`configs/base.yaml`](configs/base.yaml). The original candidate-model notebooks and the spring 2026 screener code are kept unchanged in [`original/`](original/).

@@ -15,7 +15,7 @@ def holding_window(prices: pd.DataFrame, ref_date: pd.Timestamp) -> tuple[pd.Tim
     i_in = idx.searchsorted(friday)
     i_out = idx.searchsorted(thursday, side="right") - 1
     if i_in >= len(idx) or i_out < i_in:
-        raise ValueError(f"{ref.date()}: 보유 구간 가격이 없음")
+        raise ValueError(f"{ref.date()}: no prices for the holding period")
     return idx[i_in], idx[i_out]
 
 
